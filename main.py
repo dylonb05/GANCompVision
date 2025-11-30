@@ -22,11 +22,12 @@ device = torch.device('cuda' if torch.cuda.is_available() else 'cpu')
 output_dir = "progression_images"
 os.makedirs(output_dir, exist_ok=True)
 
-root_dir = "archive"
+batch_size = 128
+
+root_dir = "Dataset"
 
 
 transforms = transforms.Compose([
-    transforms.Resize((256, 256)),
     transforms.ToTensor(),
     transforms.Normalize((0.5,), (0.5,))
 ])
@@ -34,23 +35,14 @@ transforms = transforms.Compose([
 
 dataset = datasets.ImageFolder(root_dir, transform=transforms)
 
-dataloader = DataLoader(dataset, batch_size=16, shuffle=True, num_workers=2)
+dataloader = DataLoader(dataset, batch_size=batch_size, shuffle=True, num_workers=2)
 
 
 class Discriminator(nn.Module):
     def __init__(self):
         super(Discriminator, self).__init__()
         self.main = nn.Sequential(
-            
-            nn.Conv2d(3, 16, 4, 2, 1, bias=False),
-            nn.LeakyReLU(0.2, inplace=True),
-
-            nn.Conv2d(16, 32, 4, 2, 1, bias=False),
-            nn.BatchNorm2d(32),
-            nn.LeakyReLU(0.2, inplace=True),
-
-            nn.Conv2d(32, 64, 4, 2, 1, bias=False),
-            nn.BatchNorm2d(64),
+            nn.Conv2d(3, 64, 4, 2, 1, bias=False),
             nn.LeakyReLU(0.2, inplace=True),
 
             nn.Conv2d(64, 128, 4, 2, 1, bias=False),
@@ -76,7 +68,7 @@ class Generator(nn.Module):
     def __init__(self):
         super(Generator, self).__init__()
         self.main = nn.Sequential(
-            
+
             nn.ConvTranspose2d(100, 512, 4, 1, 0, bias=False),
             nn.BatchNorm2d(512),
             nn.ReLU(True),
@@ -89,22 +81,13 @@ class Generator(nn.Module):
             nn.BatchNorm2d(128),
             nn.ReLU(True),
 
+
             nn.ConvTranspose2d(128, 64, 4, 2, 1, bias=False),
             nn.BatchNorm2d(64),
             nn.ReLU(True),
 
-            nn.ConvTranspose2d(64, 32, 4, 2, 1, bias=False),
-            nn.BatchNorm2d(32),
-            nn.ReLU(True),
-
-            nn.ConvTranspose2d(32, 16, 4, 2, 1, bias=False),
-            nn.BatchNorm2d(16),
-            nn.ReLU(True),
-
-
-            nn.ConvTranspose2d(16, 3, 4, 2, 1, bias=False),
+            nn.ConvTranspose2d(64, 3, 4, 2, 1, bias=False),
             nn.Tanh()
-
         )
     def forward(self, x):
         if x.dim() == 2:
@@ -120,8 +103,8 @@ def calculate_fid(generator, epoch, device, n_images=1000):
 
     generator.eval()
     with torch.no_grad():
-        for i in range(0, n_images, 16):
-            current_batch_size = min(16, n_images - i)
+        for i in range(0, n_images, batch_size):
+            current_batch_size = min(batch_size, n_images - i)
 
             z = torch.randn(current_batch_size, 100, 1, 1, device=device)
             gen_imgs = generator(z)
@@ -132,7 +115,7 @@ def calculate_fid(generator, epoch, device, n_images=1000):
 
 
 
-    real_path = "archive"
+    real_path = "Dataset/Images"
 
     print("Running Inception Network (this takes time)...")
     stream = os.popen(f'pytorch-fid "{real_path}" "{fake_path}" --device {device}')
@@ -162,18 +145,17 @@ criterion = nn.BCEWithLogitsLoss()
 
 
 generator_optimizer = optim.Adam(generator.parameters(), lr=0.0002, betas=(0.5, 0.999))
-generator_scheduler = ReduceLROnPlateau(generator_optimizer, "min")
+
 discriminator_optimizer = optim.Adam(discriminator.parameters(), lr=0.0002, betas=(0.5, 0.999))
-discriminator_scheduler = ReduceLROnPlateau(discriminator_optimizer, "min")
+
 
 epochs = 1000
-batch_size = 16
 
 G_losses = []
 D_losses = []
 fid_scores = []
 
-fixed_noise = torch.randn(16, 100, 1, 1, device=device)
+fixed_noise = torch.randn(64, 100, 1, 1, device=device)
 
 
 
@@ -183,20 +165,24 @@ for epoch in range(epochs):
 
         discriminator.zero_grad()
         real_images = data[0].to(device)
+        discriminator_noise = torch.randn_like(real_images, device=device) * 0.05
+        real_images_noisy = real_images + discriminator_noise
+
         b_size = real_images.size(0)
 
-        label_real = torch.ones(b_size, device=device)
+        label_real = torch.full((b_size,), 0.9, device=device)
         label_fake = torch.zeros(b_size, device=device)
 
 
-        output_real = discriminator(real_images)
+        output_real = discriminator(real_images_noisy)
         loss_real = criterion(output_real, label_real)
         loss_real.backward()
 
 
         noise = torch.randn(b_size, 100, 1, 1, device=device)
         fake_images = generator(noise)
-        output_fake = discriminator(fake_images.detach())
+        fake_images_noisy = fake_images + discriminator_noise
+        output_fake = discriminator(fake_images_noisy.detach())
         loss_fake = criterion(output_fake, label_fake)
         loss_fake.backward()
 
@@ -204,7 +190,7 @@ for epoch in range(epochs):
 
 
         generator.zero_grad()
-        output_fake_for_G = discriminator(fake_images)
+        output_fake_for_G = discriminator(fake_images_noisy)
 
         loss_G = criterion(output_fake_for_G, label_real)
         loss_G.backward()
